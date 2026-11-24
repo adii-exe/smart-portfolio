@@ -44,21 +44,12 @@ def sync_portfolio_document(vector_store, index, source_id: str, content: str):
         )
 
 
-def retrieve_documents(state, vector_store):
-
-    question = state.get("rewritten_question") or state["question"]
-
-    documents = vector_store.similarity_search(query=question, k=4)
-
-    return {"documents": [doc.page_content for doc in documents]}
-
-
 def initialize_text_splitter():
     try:
 
         return RecursiveCharacterTextSplitter(
             chunk_size=800,
-            chunk_overlap=150,
+            chunk_overlap=250,
             separators=["\n\n", "\n", " ", ""],
             length_function=len,
         )

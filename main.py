@@ -1,10 +1,12 @@
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from src.smart_portfolio.dependencies import initialize_dependencies
 from src.smart_portfolio.router import router
+from langgraph.checkpoint.postgres import PostgresSaver
 
 logging.basicConfig(
     level=logging.INFO,
@@ -20,22 +22,36 @@ async def lifespan(app: FastAPI):
 
     print("Initializing application dependencies...")
 
-    # Initialize once during application startup
-    dependencies = initialize_dependencies()
+    postgres_uri = os.getenv("POSTGRES_URI")
 
-    # Store clients in application state
-    app.state.llm = dependencies["llm"]
-    app.state.pinecone = dependencies["pinecone"]
-    app.state.index = dependencies["index"]
-    app.state.embeddings = dependencies["embeddings"]
-    app.state.vector_store = dependencies["vector_store"]
-    app.state.graph = dependencies["graph"]
+    if not postgres_uri:
+        raise ValueError("POSTGRES_URI is missing")
 
-    logger.info("Application dependencies initialized successfully.")
+    with PostgresSaver.from_conn_string(postgres_uri) as checkpointer:
 
-    yield
+        # Create checkpoint tables if they don't exist
+        checkpointer.setup()
 
-    # Application shutdown
+        # Initialize application dependencies
+        dependencies = initialize_dependencies(
+            checkpointer=checkpointer
+        )
+
+        # Store dependencies in application state
+        app.state.llm = dependencies["llm"]
+        app.state.pinecone = dependencies["pinecone"]
+        app.state.index = dependencies["index"]
+        app.state.embeddings = dependencies["embeddings"]
+        app.state.vector_store = dependencies["vector_store"]
+        app.state.graph = dependencies["graph"]
+
+        logger.info(
+            "Application dependencies initialized successfully."
+        )
+
+        yield
+
+    # PostgreSQL connection closes after application shutdown
     logger.info("Application shutting down...")
 
 

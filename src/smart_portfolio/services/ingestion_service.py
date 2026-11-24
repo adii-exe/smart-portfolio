@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 from langchain_core.documents import Document
+from sympy import re
 
 from src.smart_portfolio.services.document_loader import extract_text
 from src.smart_portfolio.utility import initialize_text_splitter

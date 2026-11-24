@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 def supervisor(state: PortfolioState, llm):
-    question = state["question"]
+    question = state["rewritten_question"] if state["rewritten_question"] else state["question"]
 
     response = llm.invoke(f"""
         You are a question clarity classifier for a portfolio chatbot.
@@ -92,13 +92,46 @@ def rewrite_question(state: PortfolioState, llm):
 
 
 def retrieve_documents(state: PortfolioState, vector_store):
-    question = state.get("rewritten_question") or state["question"]
 
-    documents = vector_store.similarity_search(question, k=4)
+    retrieval_query = (
+        state.get("rewritten_question")
+        or state["question"]
+    )
 
-    logger.info("[RETRIEVAL] Found %d documents", len(documents))
+    logger.info(
+        "[RETRIEVAL] Search query: %s",
+        retrieval_query
+    )
 
-    return {"documents": documents}
+    documents = vector_store.similarity_search(
+        query=retrieval_query,
+        k=4
+    )
+
+    logger.info(
+        "[RETRIEVAL] Found %s documents",
+        len(documents)
+    )
+
+    for index, doc in enumerate(documents, start=1):
+
+        logger.info(
+            "[RETRIEVAL] Document %s | Filename: %s | Source ID: %s | Chunk: %s",
+            index,
+            doc.metadata.get("source_filename"),
+            doc.metadata.get("source_id"),
+            doc.metadata.get("chunk_index")
+        )
+
+        logger.info(
+            "[RETRIEVAL] Document %s Content: %s",
+            index,
+            doc.page_content[:500]
+        )
+
+    return {
+        "documents": documents
+    }
 
 
 
@@ -223,3 +256,99 @@ def route_question(state: PortfolioState):
     )
 
     return "retrieve"
+
+
+def resolve_conversation_context(state, llm):
+
+    question = state["question"]
+
+    # Get previous conversation messages.
+    messages = state.get("messages", [])
+
+    # Exclude the current user question.
+    previous_messages = messages[:-1]
+
+    # Keep only recent conversation history.
+    previous_messages = previous_messages[-10:]
+
+    conversation_history = "\n".join(
+        f"{message.type}: {message.content}"
+        for message in previous_messages
+    )
+
+    previous_subject = state.get("resolved_subject", "")
+
+    prompt = f"""
+    You are a conversation context resolution assistant.
+
+    Your task is to resolve the subject of the current question
+    and rewrite the question so that it is understandable
+    without the previous conversation.
+
+    CONVERSATION HISTORY:
+    {conversation_history}
+
+    PREVIOUSLY RESOLVED SUBJECT:
+    {previous_subject}
+
+    CURRENT USER QUESTION:
+    {question}
+
+    INSTRUCTIONS:
+
+    1. Identify the person or entity relevant to the current question.
+    2. Resolve pronouns such as he, she, they, him, and her
+       using the conversation history.
+    3. If the user explicitly mentions a new person, prioritize
+       that person.
+    4. If the current question is a follow-up, use the most
+       recently established relevant subject.
+    5. Do not select a person merely because their name appeared
+       somewhere in older conversation history.
+    6. Do not invent names or identities.
+    7. If the subject cannot be determined confidently, use NONE.
+    8. If the question already contains a clear subject, preserve it.
+    9. If the subject is NONE, do not invent a replacement.
+    10. Preserve the original intent of the question while
+        replacing pronouns with the resolved subject.
+
+    OUTPUT FORMAT:
+
+    Return ONLY valid JSON in this exact structure:
+
+    {{
+        "resolved_subject": "Full name or NONE",
+        "rewritten_question": "Complete standalone question"
+    }}
+    """
+
+    response = llm.invoke(prompt)
+
+    try:
+        import json
+
+        result = json.loads(response.content.strip())
+
+        resolved_subject = result.get("resolved_subject", "NONE").strip()
+        rewritten_question = result.get("rewritten_question", question).strip()
+
+        if resolved_subject.upper() == "NONE":
+            resolved_subject = ""
+
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        logger.exception("Failed to parse context resolution response")
+
+        resolved_subject = ""
+        rewritten_question = question
+
+    logger.info(
+        "[CONTEXT RESOLUTION] Question: %s | Subject: %s | Rewritten: %s",
+        question,
+        resolved_subject or "UNRESOLVED",
+        rewritten_question
+    )
+
+    return {
+        "resolved_subject": resolved_subject,
+        "rewritten_question": rewritten_question
+    }

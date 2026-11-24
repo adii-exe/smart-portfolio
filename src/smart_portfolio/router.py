@@ -2,6 +2,7 @@ import logging
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
+from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
 
 from smart_portfolio.utility import check_grok_connectivity, check_pinecone_connectivity
@@ -21,6 +22,7 @@ router = APIRouter()
 
 class QuestionRequest(BaseModel):
     question: str
+    conversation_id: str
 
 
 @router.post("/ask")
@@ -30,16 +32,31 @@ def ask_question(payload: QuestionRequest, request: Request):
         # Get the compiled graph
         graph = request.app.state.graph
 
-        # Initial graph state
-        initial_state = {"question": payload.question}
+        config = {
+            "configurable": {
+                "thread_id": payload.conversation_id
+            }
+        }
 
-        # Execute the graph
-        result = graph.invoke(initial_state)
+        initial_state = {
+            "question": payload.question,
+            "messages": [
+                HumanMessage(content=payload.question)
+            ],
+            "rewritten_question": ""
+        }
 
-        # Extract the generated answer
-        answer = result.get("answer")
+        result = graph.invoke(
+            initial_state,
+            config=config
+        )
 
-        return {"question": payload.question, "answer": answer}
+        return {
+            "conversation_id": payload.conversation_id,
+            "question": payload.question,
+            "answer": result.get("answer"),
+            "sources": result.get("sources", [])
+        }
 
     except Exception:
         logger.exception("Error while processing question")
@@ -101,7 +118,7 @@ def upload_document(
             filename=filename,
             source_id=source_id,
             vector_store=request.app.state.vector_store,
-            index=request.app.state.index,
+            index=request.app.state.index
         )
 
         return result

@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from pinecone import Pinecone
 
+from smart_portfolio.db import checkpointer
 from smart_portfolio.graph import create_graph
 from vector_store.pinecone import initialize_embeddings, initialize_vector_store
 
@@ -18,7 +19,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def initialize_dependencies():
+def initialize_dependencies(checkpointer):
 
     try:
         groq_api_key = os.getenv("GROQ_API_KEY")
@@ -54,7 +55,7 @@ def initialize_dependencies():
         # Initialize vector store
         vector_store = initialize_vector_store(index, embeddings)
 
-        graph = create_graph(llm=llm, vector_store=vector_store)
+        graph = create_graph(llm=llm, vector_store=vector_store, checkpointer=checkpointer)
 
         return {
             "llm": llm,

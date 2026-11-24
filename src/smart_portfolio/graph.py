@@ -3,13 +3,15 @@ import logging
 from fastapi import Request
 from langgraph.graph import END, START, StateGraph
 
+from smart_portfolio.db import checkpointer
 from smart_portfolio.tracing import trace_node
 from src.smart_portfolio.graph_utility import (
     answer_question,
     retrieve_documents,
     rewrite_question,
     supervisor,
-    route_question
+    route_question,
+    resolve_conversation_context
 )
 from src.smart_portfolio.state import PortfolioState
 
@@ -21,7 +23,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def create_graph(llm, vector_store):
+def create_graph(llm, vector_store, checkpointer):
 
     try:
 
@@ -35,6 +37,15 @@ def create_graph(llm, vector_store):
                 lambda state: supervisor(state, llm)
             )
         )
+
+        graph.add_node(
+            "conversation_context_resolver",
+            trace_node(
+                "conversation_context_resolver",
+                lambda state: resolve_conversation_context(state, llm)
+            )
+        )
+
 
         graph.add_node(
             "rewrite",
@@ -61,7 +72,9 @@ def create_graph(llm, vector_store):
         )
 
         # Starting point
-        graph.add_edge(START, "supervisor")
+        graph.add_edge(START, "conversation_context_resolver")
+
+        graph.add_edge("conversation_context_resolver", "supervisor")
 
         graph.add_conditional_edges(
             "supervisor", route_question, {"rewrite": "rewrite", "retrieve": "retrieve"}
@@ -72,7 +85,7 @@ def create_graph(llm, vector_store):
         graph.add_edge("retrieve", "answer")
         graph.add_edge("answer", END)
 
-        compiled_graph = graph.compile()
+        compiled_graph = graph.compile(checkpointer=checkpointer)
 
         logger.info(
             "[GRAPH] Portfolio graph compiled successfully"
