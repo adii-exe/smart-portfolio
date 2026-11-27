@@ -1,29 +1,41 @@
+
+import logging
 from uuid import uuid4
 
 from langchain_core.documents import Document
-from sympy import re
 
 from src.smart_portfolio.services.document_loader import extract_text
 from src.smart_portfolio.utility import initialize_text_splitter
 
+logger = logging.getLogger(__name__)
+
 
 def ingest_document(
-    file_bytes: bytes, filename: str, source_id: str, vector_store, index
+    file_bytes: bytes,
+    filename: str,
+    source_id: str,
+    vector_store,
+    index,
+    ingestion_graph,
 ):
-    # 1. Extract document text
+
+    # 1. Extract document text using your existing loader.
     text = extract_text(file_bytes, filename)
 
     if not text.strip():
         raise ValueError("No readable text found in file")
 
-    # 2. Split extracted text
+    # 2. Split extracted text using your existing splitter.
     splitter = initialize_text_splitter()
     chunks = splitter.split_text(text)
 
-    # 3. Generate a new version ID
+    if not chunks:
+        raise ValueError("No chunks generated from document")
+
+    # 3. Generate a new version ID.
     version_id = str(uuid4())
 
-    # 4. Prepare LangChain documents
+    # 4. Prepare LangChain documents.
     documents = []
 
     for chunk_number, chunk in enumerate(chunks):
@@ -39,15 +51,27 @@ def ingest_document(
             )
         )
 
-    # 5. Generate unique IDs for each chunk
-    vector_ids = [f"{version_id}-{i}" for i in range(len(documents))]
+    # 5. Generate unique IDs for each chunk.
+    vector_ids = [
+        f"{version_id}-{i}"
+        for i in range(len(documents))
+    ]
 
-    # 6. Insert the new version first
+    # 6. Insert the new vector version first.
     try:
-        vector_store.add_documents(documents=documents, ids=vector_ids)
+        vector_store.add_documents(
+            documents=documents,
+            ids=vector_ids,
+        )
 
     except Exception:
-        # Clean up any partially inserted new vectors
+
+        logger.exception(
+            "[INGESTION] Pinecone insertion failed | Source: %s",
+            source_id,
+        )
+
+        # Clean up partially inserted vectors.
         index.delete(
             namespace="portfolio",
             filter={
@@ -57,17 +81,80 @@ def ingest_document(
                 ]
             },
         )
+
         raise
 
-    # 7. Delete previous versions of this document
-    index.delete(
-        namespace="portfolio",
-        filter={
-            "$and": [
-                {"source_id": {"$eq": source_id}},
-                {"version_id": {"$ne": version_id}},
-            ]
-        },
+    # 7. Invoke the Neo4j ingestion graph.
+    try:
+
+        graph_result = ingestion_graph.invoke({
+            "text": text,
+            "filename": filename,
+            "source_id": source_id,
+            "version_id": version_id,
+        })
+
+        if not graph_result.get("graph_stored"):
+            raise RuntimeError(
+                "Neo4j ingestion graph did not confirm graph storage"
+            )
+
+    except Exception:
+
+        logger.exception(
+            "[INGESTION] Neo4j graph ingestion failed | Source: %s",
+            source_id,
+        )
+
+        # Remove only the newly inserted vectors.
+        # Previous Pinecone versions remain untouched.
+        index.delete(
+            namespace="portfolio",
+            filter={
+                "$and": [
+                    {"source_id": {"$eq": source_id}},
+                    {"version_id": {"$eq": version_id}},
+                ]
+            },
+        )
+
+        raise
+
+    # 8. Delete previous Pinecone versions only after
+    #    both Pinecone insertion and Neo4j ingestion succeed.
+    cleanup_warning = None
+
+    try:
+
+        index.delete(
+            namespace="portfolio",
+            filter={
+                "$and": [
+                    {"source_id": {"$eq": source_id}},
+                    {"version_id": {"$ne": version_id}},
+                ]
+            },
+        )
+
+    except Exception as error:
+
+        # The new version is already successfully stored
+        # in both databases. Do not delete it.
+        cleanup_warning = (
+            "New version was ingested successfully, "
+            "but previous Pinecone versions could not be cleaned up."
+        )
+
+        logger.exception(
+            "[INGESTION] Previous Pinecone version cleanup failed: %s",
+            error,
+        )
+
+    logger.info(
+        "[INGESTION] Completed | Source: %s | Version: %s | Chunks: %s",
+        source_id,
+        version_id,
+        len(documents),
     )
 
     return {
@@ -76,4 +163,6 @@ def ingest_document(
         "filename": filename,
         "chunks_created": len(documents),
         "version_id": version_id,
+        "graph_stored": True,
+        "cleanup_warning": cleanup_warning,
     }

@@ -118,7 +118,8 @@ def upload_document(
             filename=filename,
             source_id=source_id,
             vector_store=request.app.state.vector_store,
-            index=request.app.state.index
+            index=request.app.state.index,
+            ingestion_graph=request.app.state.ingestion_graph,
         )
 
         return result

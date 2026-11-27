@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from smart_portfolio import dependencies
 from src.smart_portfolio.dependencies import initialize_dependencies
 from src.smart_portfolio.router import router
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -44,12 +45,16 @@ async def lifespan(app: FastAPI):
         app.state.embeddings = dependencies["embeddings"]
         app.state.vector_store = dependencies["vector_store"]
         app.state.graph = dependencies["graph"]
+        app.state.neo4j_connection = dependencies["neo4j_connection"]
+        app.state.ingestion_graph = dependencies["ingestion_graph"]
 
         logger.info(
             "Application dependencies initialized successfully."
         )
 
         yield
+        
+        dependencies["neo4j_connection"].close()
 
     # PostgreSQL connection closes after application shutdown
     logger.info("Application shutting down...")
